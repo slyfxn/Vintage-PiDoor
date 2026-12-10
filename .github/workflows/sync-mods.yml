@@ -19,6 +19,8 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      
       - name: Install Python SFTP library
         run: pip install paramiko requests
 

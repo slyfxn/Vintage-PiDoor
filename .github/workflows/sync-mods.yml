@@ -1,0 +1,204 @@
+name: Sync Vintage Story Mods
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_reupload:
+        description: 'Перезалить все моды заново (игнорировать кэш хешей)'
+        required: false
+        default: false
+        type: boolean
+  # Раскомментируйте строки ниже, если нужен автозапуск каждый день в 06:00 UTC:
+  # schedule:
+  #   - cron: '0 6 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Python SFTP library
+        run: pip install paramiko requests
+
+      - name: Sync SFTP -> GitHub Releases
+        env:
+          SFTP_HOST: ${{ secrets.SFTP_HOST }}
+          SFTP_PORT: ${{ secrets.SFTP_PORT }}
+          SFTP_USER: ${{ secrets.SFTP_USER }}
+          SFTP_PASS: ${{ secrets.SFTP_PASS }}
+          SFTP_MODS_DIR: ${{ secrets.SFTP_MODS_DIR }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FORCE_REUPLOAD: ${{ inputs.force_reupload || 'false' }}
+        run: |
+          python3 - << 'EOF'
+          import os
+          import re
+          import json
+          import hashlib
+          import zipfile
+          import tempfile
+          import subprocess
+          import requests
+          import paramiko
+
+          HOST = os.environ["SFTP_HOST"].strip()
+          PORT = int(os.environ.get("SFTP_PORT", "2022").strip() or "2022")
+          USER = os.environ["SFTP_USER"].strip()
+          PASS = os.environ["SFTP_PASS"]
+          MODS_DIR = (os.environ.get("SFTP_MODS_DIR") or "/data/Mods").strip()
+          REPO = os.environ["REPO"]
+          TAG = "mods"
+          FORCE = str(os.environ.get("FORCE_REUPLOAD", "false")).lower() == "true"
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def sanitize_asset_name(filename):
+              # GitHub Releases заменяет пробелы и спецсимволы на точки; делаем безопасное имя заранее
+              return re.sub(r"[^A-Za-z0-9._-]", "_", filename)
+
+          def detect_server_only(filepath):
+              if not filepath.lower().endswith(".zip"):
+                  return False
+              try:
+                  with zipfile.ZipFile(filepath, "r") as zf:
+                      info_name = None
+                      for name in zf.namelist():
+                          if name.lower().endswith("modinfo.json") and name.count("/") <= 1:
+                              info_name = name
+                              break
+                      if not info_name:
+                          return False
+                      raw = zf.read(info_name).decode("utf-8-sig", errors="replace")
+                      # Убираем однострочные комментарии // если есть
+                      raw = re.sub(r"(?m)^\s*//.*$", "", raw)
+                      data = json.loads(raw)
+                      lower_data = {k.lower(): v for k, v in data.items()}
+                      side = str(lower_data.get("side", "Universal")).strip().lower()
+                      req_client = lower_data.get("requiredonclient", True)
+                      if side == "server":
+                          return True
+                      if req_client is False or str(req_client).strip().lower() == "false":
+                          return True
+              except Exception as e:
+                  print(f"[WARN] Could not parse modinfo.json in {os.path.basename(filepath)}: {e}")
+              return False
+
+          def run_gh(args, check=True):
+              res = subprocess.run(["gh"] + args, capture_output=True, text=True)
+              if check and res.returncode != 0:
+                  raise RuntimeError(f"gh {' '.join(args)} failed:\n{res.stderr}")
+              return res
+
+          # 1. Проверяем/создаём релиз с тегом "mods"
+          if run_gh(["release", "view", TAG], check=False).returncode != 0:
+              print(f"Creating release '{TAG}'...")
+              run_gh([
+                  "release", "create", TAG,
+                  "--title", "Vintage Story Server Mods",
+                  "--notes", "Автоматическая синхронизация модов с сервера MintServers."
+              ])
+
+          # 2. Загружаем текущий manifest.json из релиза (если есть)
+          old_manifest = {}
+          old_assets = set()
+          rel_info = json.loads(run_gh(["release", "view", TAG, "--json", "assets"]).stdout)
+          for asset in rel_info.get("assets", []):
+              old_assets.add(asset["name"])
+              if asset["name"] == "manifest.json":
+                  r = requests.get(asset["url"], timeout=30)
+                  if r.status_code == 200:
+                      try:
+                          for m in r.json().get("mods", []):
+                              old_manifest[m["fileName"]] = m
+                      except Exception:
+                          pass
+
+          # 3. Подключаемся к SFTP MintServers и скачиваем .zip / .dll
+          workdir = tempfile.mkdtemp(prefix="vs_mods_")
+          print(f"Connecting to SFTP {HOST}:{PORT} ({MODS_DIR})...")
+          transport = paramiko.Transport((HOST, PORT))
+          transport.connect(username=USER, password=PASS)
+          sftp = paramiko.SFTPClient.from_transport(transport)
+
+          remote_files = []
+          for entry in sftp.listdir_attr(MODS_DIR):
+              name = entry.filename
+              if name.lower().endswith((".zip", ".dll")):
+                  remote_files.append(name)
+
+          remote_files.sort(key=lambda s: s.lower())
+          print(f"Found {len(remote_files)} mod file(s) on server.")
+
+          new_manifest_mods = []
+          keep_assets = set(["manifest.json"])
+          to_upload = []
+
+          for fname in remote_files:
+              remote_path = f"{MODS_DIR.rstrip('/')}/{fname}"
+              local_path = os.path.join(workdir, fname)
+              sftp.get(remote_path, local_path)
+
+              file_hash = sha256_file(local_path)
+              file_size = os.path.getsize(local_path)
+              server_only = detect_server_only(local_path)
+              asset_name = sanitize_asset_name(fname)
+              keep_assets.add(asset_name)
+
+              prev = old_manifest.get(fname)
+              need_upload = (
+                  FORCE
+                  or prev is None
+                  or prev.get("sha256") != file_hash
+                  or asset_name not in old_assets
+              )
+
+              if need_upload:
+                  upload_path = os.path.join(workdir, asset_name)
+                  if upload_path != local_path:
+                      os.replace(local_path, upload_path)
+                  to_upload.append((fname, asset_name, upload_path))
+              else:
+                  os.remove(local_path)
+
+              new_manifest_mods.append({
+                  "fileName": fname,
+                  "assetName": asset_name,
+                  "size": file_size,
+                  "sha256": file_hash,
+                  "serverOnly": server_only,
+                  "downloadUrl": f"https://github.com/{REPO}/releases/download/{TAG}/{asset_name}"
+              })
+
+          sftp.close()
+          transport.close()
+
+          # 4. Загружаем новые/изменённые моды в релиз
+          print(f"Uploading {len(to_upload)} new/modified mod(s)...")
+          for fname, asset_name, upload_path in to_upload:
+              print(f"  + {fname} -> {asset_name}")
+              run_gh(["release", "upload", TAG, upload_path, "--clobber"])
+
+          # 5. Удаляем устаревшие моды из релиза
+          to_delete = sorted(old_assets - keep_assets)
+          print(f"Removing {len(to_delete)} obsolete asset(s)...")
+          for asset_name in to_delete:
+              print(f"  - {asset_name}")
+              run_gh(["release", "delete-asset", TAG, asset_name, "--yes"], check=False)
+
+          # 6. Обновляем manifest.json
+          manifest_path = os.path.join(workdir, "manifest.json")
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              json.dump({"mods": new_manifest_mods}, f, indent=2, ensure_ascii=False)
+          run_gh(["release", "upload", TAG, manifest_path, "--clobber"])
+
+          server_count = sum(1 for m in new_manifest_mods if m["serverOnly"])
+          print(f"Done! Total: {len(new_manifest_mods)} mods ({server_count} server-only).")
+          EOF

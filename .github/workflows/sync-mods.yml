@@ -54,6 +54,11 @@ jobs:
           REPO = os.environ["REPO"]
           TAG = "mods"
           FORCE = str(os.environ.get("FORCE_REUPLOAD", "false")).lower() == "true"
+          TAG = "mods"
+          FORCE = str(os.environ.get("FORCE_REUPLOAD", "false")).lower() == "true"
+          EXCLUDE_PATTERNS = [
+              "picostackables",
+          ]
 
           def sha256_file(path):
               h = hashlib.sha256()
@@ -133,6 +138,9 @@ jobs:
           remote_files = []
           for entry in sftp.listdir_attr(MODS_DIR):
               name = entry.filename
+              if any(p in name.lower() for p in EXCLUDE_PATTERNS):
+                  print(f"Skipping excluded mod: {name}")
+                  continue
               if name.lower().endswith((".zip", ".dll")):
                   remote_files.append(name)
 

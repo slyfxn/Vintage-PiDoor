@@ -1,4 +1,4 @@
-name: Sync Vintage Story Mods
+name: Sync Vintage Story Mods v0.2
 
 on:
   workflow_dispatch:

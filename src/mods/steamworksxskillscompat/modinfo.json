@@ -1,0 +1,19 @@
+{
+  "type": "code",
+  "modid": "steamworksxskillscompat",
+  "name": "Steamworks xSkills Compat",
+  "authors": [
+    "Slyfxn"
+  ],
+  "description": "Server-only compatibility mod applying xSkills (xLeveling) Metalworking specialization bonuses to Alegacy Steamworks machines (v1.0.0: BESteamForge and BESteamSmelter bonuses only, online players only, no XP awarding yet).",
+  "version": "1.0.0",
+  "side": "Server",
+  "requiredOnClient": false,
+  "requiredOnServer": true,
+  "dependencies": {
+    "game": "1.22.7",
+    "alegacysteamworks": "",
+    "xlibfork": "",
+    "xskillsfork": ""
+  }
+}

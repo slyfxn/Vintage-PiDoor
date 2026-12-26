@@ -1,0 +1,16 @@
+{
+  "type": "code",
+  "modid": "autokeepalive",
+  "name": "Auto Keep Alive",
+  "authors": [
+    "Slyfxn"
+  ],
+  "description": "Server-only automatic chunk keep-alive for active machines (defaults to Alegacy Steamworks BEDrillRig; extensible via ModConfig/autokeepalive.json).",
+  "version": "1.0.0",
+  "side": "Server",
+  "requiredOnClient": false,
+  "requiredOnServer": true,
+  "dependencies": {
+    "game": "1.22.0"
+  }
+}
